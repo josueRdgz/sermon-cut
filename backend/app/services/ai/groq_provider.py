@@ -31,7 +31,10 @@ class GroqProvider(AIProvider):
 
     def analyze(self, request: AnalysisRequest) -> ProviderResult:
         return self._generate(
-            system=system_prompt(editorial_style=request.preferences.additional_instructions),
+            system=system_prompt(
+                editorial_style=request.preferences.additional_instructions,
+                output_kind=request.preferences.output_kind,
+            ),
             user=build_user_prompt(request),
         )
 
@@ -52,7 +55,10 @@ class GroqProvider(AIProvider):
             ]
         }
         return self._generate(
-            system=system_prompt(editorial_style=request.preferences.additional_instructions),
+            system=system_prompt(
+                editorial_style=request.preferences.additional_instructions,
+                output_kind=request.preferences.output_kind,
+            ),
             user=build_merge_prompt(
                 request=request,
                 candidate_json=json.dumps(payload, ensure_ascii=False),

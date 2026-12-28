@@ -233,9 +233,11 @@ class ReelSegment(Base):
     selection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     selection_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     narrative_category: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    # Independent subtitle window on the output clock (ms). None = follow the video clip.
+    # Subtitle window on the output clock (ms). None = follow the video clip.
     caption_in_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     caption_out_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Optional explicit cue texts for this cut (JSON list of strings).
+    caption_phrases_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     volume_keyframes_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Per-cut voice sync: positive delays audio, negative advances it.
     audio_offset_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

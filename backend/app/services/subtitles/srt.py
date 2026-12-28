@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from app.models.reel import Reel
 from app.models.transcript import Transcript
+from app.services.reels import service as reels_service
 from app.services.subtitles import (
+    caption_phrases_for_segments,
     caption_windows_for_segments,
     options_for_reel,
     transcript_to_source_segments,
@@ -25,6 +27,7 @@ def render_srt_for_reel(reel: Reel, transcript: Transcript | None) -> str:
                 else str(item.transition_type)
             ),
             transition_duration_ms=item.transition_duration_ms,
+            pad_before_ms=getattr(item, "pad_before_ms", 0) or 0,
         )
         for item in ordered
     ]
@@ -32,15 +35,11 @@ def render_srt_for_reel(reel: Reel, transcript: Transcript | None) -> str:
         reel_segments=timeline,
         transcript_segments=transcript_to_source_segments(transcript),
         fallback_texts=[
-            (
-                item.transcript_text.strip()
-                if item.transcript_text and item.transcript_text.strip()
-                else None
-            )
-            for item in ordered
+            reels_service.collapse_repeated_caption(item.transcript_text) for item in ordered
         ],
         options=options_for_reel(reel),
         caption_windows=caption_windows_for_segments(ordered),
+        caption_phrases=caption_phrases_for_segments(ordered),
     )
     blocks = []
     for index, cue in enumerate(result.cues, start=1):

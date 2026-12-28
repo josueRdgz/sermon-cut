@@ -35,7 +35,7 @@ class ReelSegmentUpdate(BaseModel):
 
     source_start_seconds: float | None = None
     source_end_seconds: float | None = None
-    transcript_text: str | None = None
+    transcript_text: str | None = Field(default=None, max_length=12000)
     transition_type: TransitionType | None = None
     transition_duration_ms: int | None = Field(default=None, ge=0, le=5000)
     manual_crop_x: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -43,6 +43,7 @@ class ReelSegmentUpdate(BaseModel):
     manual_crop_zoom: float | None = Field(default=None, ge=0.8, le=2.0)
     caption_in_ms: int | None = Field(default=None, ge=0)
     caption_out_ms: int | None = Field(default=None, ge=0)
+    caption_phrases: list[str] | None = None
     volume_keyframes: list[dict] | None = None
     audio_offset_ms: int | None = Field(default=None, ge=-1000, le=1000)
     pad_before_ms: int | None = Field(default=None, ge=0, le=120000)
@@ -144,6 +145,7 @@ class ReelSegmentResponse(BaseModel):
     narrative_category: str | None = None
     caption_in_ms: int | None = None
     caption_out_ms: int | None = None
+    caption_phrases: list[str] = Field(default_factory=list)
     volume_keyframes: list[dict] = Field(default_factory=list)
     audio_offset_ms: int = 0
     pad_before_ms: int = 0

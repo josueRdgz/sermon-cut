@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Type } from 'lucide-react';
 
 import { listSubtitleFonts } from '../api/subtitles';
+import { BibleReader } from './BibleReader';
 import { overlayTextLabel, type ReelOverlay } from '../types/overlay';
 import {
   DEFAULT_TEXT_OVERLAY_STYLE,
@@ -102,6 +103,10 @@ export function TextOverlayPanel({
               }
             }}
           />
+          <details className="text-overlay-panel__bible">
+            <summary>Biblia RV1960</summary>
+            <BibleReader onUseText={(text) => onChange({ text })} />
+          </details>
           <button
             type="button"
             className="button button--danger button--inline"

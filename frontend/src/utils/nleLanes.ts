@@ -83,8 +83,9 @@ export function loadLaneLayout(reelId: string): NleLaneLayout {
 
 export function saveLaneLayout(reelId: string, layout: NleLaneLayout): void {
   if (!reelId || typeof localStorage === 'undefined') return;
-  const { extraCount: _ignored, ...rest } = layout;
-  localStorage.setItem(`${STORAGE_PREFIX}${reelId}`, JSON.stringify(rest));
+  const persisted = { ...layout };
+  delete (persisted as { extraCount?: number }).extraCount;
+  localStorage.setItem(`${STORAGE_PREFIX}${reelId}`, JSON.stringify(persisted));
 }
 
 export function laneForCaption(layout: NleLaneLayout, segmentId: string): number {

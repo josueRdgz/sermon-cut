@@ -53,6 +53,7 @@ def start_analysis(
         max_duration_seconds=payload.max_duration_seconds,
         additional_instructions=payload.additional_instructions,
         doctrinal_orientation=payload.doctrinal_orientation,
+        output_kind=payload.output_kind,
     )
     return analysis_service.job_to_response(manager.get(db, job.id))
 

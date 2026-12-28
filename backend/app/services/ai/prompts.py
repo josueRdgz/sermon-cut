@@ -70,8 +70,34 @@ frase.
 """
 
 
-def system_prompt(*, editorial_style: str | None = None) -> str:
-    return with_house_style(_BASE_SYSTEM, editorial_style=editorial_style)
+_HIGHLIGHTS_SYSTEM = """\
+Actúa como editor de contenido cristiano. Selecciona los mejores momentos \
+publicables, fieles a lo que se dijo, comprensibles fuera de contexto. \
+No inventes palabras. Devuelve solo fragmentos reales con sus tiempos.
+
+Criterios a priorizar:
+- claridad bíblica;
+- frase memorable;
+- aplicación pastoral;
+- continuidad natural.
+
+Reglas técnicas:
+1. Cada segmento debe citar `exact_text` copiado literalmente de la transcripción.
+2. `start` y `end` son segundos absolutos del video original.
+3. La duración total DEBE quedar entre el mínimo y el máximo pedidos.
+4. No inventes títulos que el predicador no sostuvo.
+5. Devuelve únicamente JSON válido conforme al esquema.
+"""
+
+
+def system_prompt(
+    *,
+    editorial_style: str | None = None,
+    output_kind: str | None = None,
+) -> str:
+    kind = (output_kind or "").strip().lower()
+    base = _HIGHLIGHTS_SYSTEM if kind == "highlights" else _BASE_SYSTEM
+    return with_house_style(base, editorial_style=editorial_style)
 
 
 SYSTEM_PROMPT = system_prompt()
@@ -99,6 +125,8 @@ def build_user_prompt(request: AnalysisRequest) -> str:
         "- Ritmo: conserva intervenciones continuas largas; no cortes por cada "
         "frase ni por cada línea de subtítulos.",
         f"- Orientación doctrinal/editorial: {prefs.doctrinal_orientation}",
+        f"- Formato pedido: {prefs.output_kind}",
+        f"- Fuente: {'culto completo' if prefs.source_kind == 'full_service' else 'predicación'}",
         "- Respeta el formato pedido en el contexto (Shorts/Reels cortos o Highlights más largos).",
         "- Sigue el estilo editorial del system prompt; no lo diluyas con otro tono.",
         TITLE_PACKAGING.strip(),
@@ -109,6 +137,13 @@ def build_user_prompt(request: AnalysisRequest) -> str:
     )
     if extra:
         lines.extend(extra)
+    if meta.bible_text:
+        lines += [
+            "",
+            "## Texto bíblico de referencia (RV1960)",
+            "Usa este pasaje como contexto. No atribuyas al predicador frases que no dijo.",
+            meta.bible_text,
+        ]
 
     if request.chunk_count > 1:
         lines += [
@@ -154,6 +189,8 @@ def build_merge_prompt(
             "empiece en un saludo. No dejes candidatos inválidos en la lista.",
             "",
             f"- Sermón: {meta.title} ({meta.duration_seconds:.1f} s)",
+            f"- Referencia bíblica: {meta.bible_reference or '(no indicada)'}",
+            f"- Formato: {prefs.output_kind}",
             f"- Máximo de Reels: {prefs.max_reels}",
             f"- Duración obligatoria: {prefs.min_duration_seconds:.0f}–"
             f"{prefs.max_duration_seconds:.0f} s (no hay holgura)",

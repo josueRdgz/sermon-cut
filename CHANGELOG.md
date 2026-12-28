@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Los subtítulos quedan atados al clip: se ajustan al inicio o al final para seguir la voz, y las palabras pasan al recuadro siguiente sin partir el video.
+- El análisis usa el texto RV1960 de la referencia bíblica. Highlights toma la predicación o el culto completo, según lo que hayas dejado.
+
+### Fixed
+
+- Mover cortes, imágenes o textos ya no pierde el último gesto ni mezcla el reloj del programa con el de la tira.
+- Partir y unir un clip ya no duplica el subtítulo hasta dejarlo ilegible.
+
 ## [0.4.23] — 2026-11-06
 
 ### Added

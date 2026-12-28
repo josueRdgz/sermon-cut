@@ -73,7 +73,7 @@ import {
   clipDeleteAction,
   type SourceWindow,
 } from '../utils/reelTrim';
-import { captionIsOmitted } from '../utils/reelCaptions';
+import { captionIsOmitted, clampCaptionToClip } from '../utils/reelCaptions';
 import {
   envelopeDotStyle,
   envelopePolyline,
@@ -137,6 +137,7 @@ interface ReelTimelineStripProps {
     items: { id: string; startMs: number; lane: number }[],
     persist?: boolean,
   ) => void;
+  onResizeOverlay?: (id: string, startMs: number, durationMs: number) => void;
   onDropAsset?: (assetId: string, outputSeconds: number, lane?: number) => void;
   onAddTextOverlay?: (outputSeconds: number, lane?: number) => void;
   onSplitAtPlayhead?: (outputSeconds?: number) => void;
@@ -221,6 +222,7 @@ export function ReelTimelineStrip({
   onApplyTransition,
   onMoveOverlay,
   onMoveOverlays,
+  onResizeOverlay,
   onDropAsset,
   onAddTextOverlay,
   onSplitAtPlayhead,
@@ -258,7 +260,7 @@ export function ReelTimelineStrip({
     Record<string, { inMs: number; outMs: number; lane: number }>
   >({});
   const [overlayDrafts, setOverlayDrafts] = useState<
-    Record<string, { startMs: number; lane: number }>
+    Record<string, { startMs: number; lane: number; durationMs?: number }>
   >({});
   const [segmentDraft, setSegmentDraft] = useState<{
     ids: string[];
@@ -367,12 +369,18 @@ export function ReelTimelineStrip({
         const id = occupantId(overlay.kind === 'text' ? 'text' : 'overlay', overlay.id);
         if (skip.has(id)) return null;
         const draft = overlayDrafts[overlay.id];
-        const start = (draft?.startMs ?? overlay.start_ms) / 1000;
+        const clockNow = buildOutputClock(segments);
+        const startOut = (draft?.startMs ?? overlay.start_ms) / 1000;
+        const start = editTimeFromOutput(clockNow, startOut);
+        const end = editTimeFromOutput(
+          clockNow,
+          startOut + Math.max(0.2, (draft?.durationMs ?? overlay.duration_ms) / 1000),
+        );
         return {
           id: overlay.id,
           lane: clampLane(draft?.lane ?? overlay.z_index, laneCount),
           start,
-          end: start + Math.max(0.2, overlay.duration_ms / 1000),
+          end: Math.max(start + 0.2, end),
           asText: overlay.kind === 'text',
         };
       })
@@ -386,18 +394,21 @@ export function ReelTimelineStrip({
             const id = occupantId('caption', segment.id);
             if (skip.has(id)) return null;
             const draft = captionDrafts[segment.id];
-            const start =
+            const clockNow = buildOutputClock(segments);
+            const startOut =
               draft != null
                 ? draft.inMs / 1000
                 : segment.caption_in_ms != null
                   ? segment.caption_in_ms / 1000
-                  : span.start;
-            const end =
+                  : outputTimeFromEdit(clockNow, span.start);
+            const endOut =
               draft != null
                 ? draft.outMs / 1000
                 : segment.caption_out_ms != null
                   ? segment.caption_out_ms / 1000
-                  : span.start + span.duration;
+                  : outputTimeFromEdit(clockNow, span.start + span.duration);
+            const start = editTimeFromOutput(clockNow, startOut);
+            const end = editTimeFromOutput(clockNow, endOut);
             return {
               id: segment.id,
               lane: draft?.lane ?? laneForCaption(layoutNow, segment.id),
@@ -452,21 +463,25 @@ export function ReelTimelineStrip({
     });
     overlays.forEach((overlay) => {
       const draft = overlayDrafts[overlay.id];
-      const start = (draft?.startMs ?? overlay.start_ms) / 1000;
-      max = Math.max(max, start + Math.max(0.2, overlay.duration_ms / 1000));
+      const startOut = (draft?.startMs ?? overlay.start_ms) / 1000;
+      const end = editTimeFromOutput(
+        clock,
+        startOut + Math.max(0.2, (draft?.durationMs ?? overlay.duration_ms) / 1000),
+      );
+      max = Math.max(max, end);
     });
     if (captionsEnabled) {
       spans.forEach((span) => {
         const segment = timelineSegments[span.index];
         if (!segment) return;
         const draft = captionDrafts[segment.id];
-        const end =
+        const endOut =
           draft != null
             ? draft.outMs / 1000
             : segment.caption_out_ms != null
               ? segment.caption_out_ms / 1000
-              : span.start + span.duration;
-        max = Math.max(max, end);
+              : outputTimeFromEdit(clock, span.start + span.duration);
+        max = Math.max(max, editTimeFromOutput(clock, endOut));
       });
     }
     return max;
@@ -477,7 +492,6 @@ export function ReelTimelineStrip({
     if (Object.keys(overlayDrafts).length > 0 || Object.keys(captionDrafts).length > 0) return;
     const settled = settleExclusiveLanes(occupancyMap(), laneCount);
     const overlayMoves: { id: string; startMs: number; lane: number }[] = [];
-    const captionMoves: { id: string; inMs: number; outMs: number }[] = [];
     const nextCaptionLanes = { ...laneLayout.captionLanes };
     let captionLanesChanged = false;
     for (const [key, lane] of settled.assignments) {
@@ -487,7 +501,7 @@ export function ReelTimelineStrip({
       if (parsed.kind === 'overlay' || parsed.kind === 'text') {
         const overlay = overlays.find((item) => item.id === parsed.rawId);
         if (!overlay) continue;
-        const startMs = Math.round(time.start * 1000);
+        const startMs = Math.round(outputTimeFromEdit(clock, time.start) * 1000);
         if (
           overlay.start_ms !== startMs ||
           clampLane(overlay.z_index, laneCount) !== lane
@@ -497,30 +511,18 @@ export function ReelTimelineStrip({
       }
       if (parsed.kind === 'caption' && captionsEnabled) {
         const segment = segments.find((item) => item.id === parsed.rawId);
-        const span = spans.find((item) => item.id === parsed.rawId);
         if (!segment) continue;
-        const inMs = Math.round(time.start * 1000);
-        const outMs = Math.round(time.end * 1000);
-        const currentIn =
-          segment.caption_in_ms ?? Math.round((span?.start ?? 0) * 1000);
-        const currentOut =
-          segment.caption_out_ms ??
-          Math.round(((span?.start ?? 0) + (span?.duration ?? 0)) * 1000);
-        if (Math.abs(currentIn - inMs) > 30 || Math.abs(currentOut - outMs) > 30) {
-          captionMoves.push({ id: segment.id, inMs, outMs });
-        }
         if (laneForCaption({ ...laneLayout, laneCount }, segment.id) !== lane) {
           nextCaptionLanes[segment.id] = lane;
           captionLanesChanged = true;
         }
       }
     }
-    if (overlayMoves.length === 0 && captionMoves.length === 0 && !captionLanesChanged) {
+    if (overlayMoves.length === 0 && !captionLanesChanged) {
       return;
     }
     const token = JSON.stringify({
       overlayMoves,
-      captionMoves,
       nextCaptionLanes,
       lanes: settled.laneCount,
     });
@@ -534,14 +536,6 @@ export function ReelTimelineStrip({
       });
     }
     if (overlayMoves.length > 0) onMoveOverlays?.(overlayMoves, true);
-    if (captionMoves.length > 0) {
-      if (onMoveCaptions) onMoveCaptions(captionMoves, true);
-      else {
-        captionMoves.forEach((entry) =>
-          onMoveCaption?.(entry.id, entry.inMs, entry.outMs, true),
-        );
-      }
-    }
   }, [
     captionDrafts,
     captionsEnabled,
@@ -731,14 +725,18 @@ export function ReelTimelineStrip({
 
     const apply = (clientX: number, clientY: number) => {
       autoScrollBoard(clientY);
-      const deltaMs = Math.round(pxToTime(clientX - startX, pxPerSecond) * 1000);
+      const deltaEdit = pxToTime(clientX - startX, pxPerSecond);
       const hover = laneFromClientY(clientY);
       const dropLane = Math.abs(clientY - startY) > 10 && hover != null ? hover : null;
-      last = origins.map((origin) => ({
-        ...origin,
-        startMs: Math.max(0, origin.startMs + deltaMs),
-        lane: dropLane != null ? dropLane : origin.lane,
-      }));
+      last = origins.map((origin) => {
+        const originEdit = editTimeFromOutput(clock, origin.startMs / 1000);
+        const nextEdit = Math.max(0, originEdit + deltaEdit);
+        return {
+          ...origin,
+          startMs: Math.max(0, Math.round(outputTimeFromEdit(clock, nextEdit) * 1000)),
+          lane: dropLane != null ? dropLane : origin.lane,
+        };
+      });
       setOverlayDrafts(Object.fromEntries(last.map((entry) => [entry.id, entry])));
     };
 
@@ -764,24 +762,26 @@ export function ReelTimelineStrip({
         const overlay = overlays.find((item) => item.id === entry.id);
         const duration = Math.max(0.2, (overlay?.duration_ms ?? 3000) / 1000);
         const asText = overlay?.kind === 'text';
+        const startEdit = editTimeFromOutput(clock, entry.startMs / 1000);
+        const endEdit = editTimeFromOutput(clock, entry.startMs / 1000 + duration);
         const candidate: Occupant = {
           id: occupantId(asText ? 'text' : 'overlay', entry.id),
           kind: asText ? 'text' : 'overlay',
-          start: entry.startMs / 1000,
-          end: entry.startMs / 1000 + duration,
+          start: startEdit,
+          end: Math.max(startEdit + 0.2, endEdit),
         };
         if (asText) {
           const packed = placeTextOverlay(byLane, candidate, laneCount, entry.lane);
           byLane.set(packed.lane, [...(byLane.get(packed.lane) ?? []), packed.occupant]);
           return {
             ...entry,
-            startMs: Math.round(packed.occupant.start * 1000),
+            startMs: Math.round(outputTimeFromEdit(clock, packed.occupant.start) * 1000),
             lane: packed.lane,
           };
         }
         const fitted = placeOnLane(byLane.get(entry.lane) ?? [], candidate);
         byLane.set(entry.lane, [...(byLane.get(entry.lane) ?? []), fitted]);
-        return { ...entry, startMs: Math.round(fitted.start * 1000) };
+        return { ...entry, startMs: Math.round(outputTimeFromEdit(clock, fitted.start) * 1000) };
       });
       if (onMoveOverlays) onMoveOverlays(last, true);
       else {
@@ -810,6 +810,84 @@ export function ReelTimelineStrip({
       setOverlayDrafts({});
     };
 
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onCancel, true);
+  }
+
+  function beginOverlayTrim(
+    event: PointerEvent<HTMLElement>,
+    overlay: ReelOverlay,
+    edge: 'start' | 'end',
+  ) {
+    if (event.button !== 0 || !onResizeOverlay) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onSelectOverlay?.(overlay.id);
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const originStart = overlay.start_ms;
+    const originDuration = Math.max(200, overlay.duration_ms);
+    const originEnd = originStart + originDuration;
+    const target = event.currentTarget;
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {
+      // already captured
+    }
+    let nextStart = originStart;
+    let nextDuration = originDuration;
+
+    const apply = (clientX: number) => {
+      const originEdit =
+        edge === 'start'
+          ? editTimeFromOutput(clock, originStart / 1000)
+          : editTimeFromOutput(clock, originEnd / 1000);
+      const nextEdit = Math.max(0, originEdit + pxToTime(clientX - startX, pxPerSecond));
+      const nextOutMs = Math.round(outputTimeFromEdit(clock, nextEdit) * 1000);
+      if (edge === 'start') {
+        nextStart = Math.max(0, Math.min(originEnd - 200, nextOutMs));
+        nextDuration = originEnd - nextStart;
+      } else {
+        const nextEnd = Math.max(originStart + 200, nextOutMs);
+        nextStart = originStart;
+        nextDuration = nextEnd - originStart;
+      }
+      setOverlayDrafts({
+        [overlay.id]: {
+          startMs: nextStart,
+          lane: overlay.z_index,
+          durationMs: nextDuration,
+        },
+      });
+    };
+
+    const onMove = (moveEvent: globalThis.PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      moveEvent.preventDefault();
+      apply(moveEvent.clientX);
+    };
+    const onUp = (upEvent: globalThis.PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
+      apply(upEvent.clientX);
+      try {
+        target.releasePointerCapture(pointerId);
+      } catch {
+        // already released
+      }
+      onResizeOverlay(overlay.id, nextStart, nextDuration);
+      setOverlayDrafts({});
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onCancel, true);
+    };
+    const onCancel = (cancelEvent: globalThis.PointerEvent) => {
+      if (cancelEvent.pointerId !== pointerId) return;
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onCancel, true);
+      setOverlayDrafts({});
+    };
     window.addEventListener('pointermove', onMove, true);
     window.addEventListener('pointerup', onUp, true);
     window.addEventListener('pointercancel', onCancel, true);
@@ -919,7 +997,7 @@ export function ReelTimelineStrip({
     segment: ReelSegment,
     spanStart: number,
     spanDuration: number,
-    edge: 'move' | 'start' | 'end',
+    edge: 'start' | 'end',
   ) {
     if (event.button !== 0 || !onMoveCaption) return;
     event.preventDefault();
@@ -932,7 +1010,6 @@ export function ReelTimelineStrip({
     }
     const pointerId = event.pointerId;
     const startX = event.clientX;
-    const startY = event.clientY;
     const target = event.currentTarget;
     try {
       target.setPointerCapture(pointerId);
@@ -940,36 +1017,49 @@ export function ReelTimelineStrip({
       // already captured or not a capturing target
     }
     const layoutNow = { ...laneLayoutRef.current, laneCount };
-    const groupIds = edge === 'move' ? selectedIds('caption', segment.id) : [segment.id];
+    const groupIds = [segment.id];
     const origins = groupIds.map((id) => {
       const span = spans.find((entry) => entry.id === id);
       const entry = timelineSegments.find((item) => item.id === id);
       const start = span?.start ?? spanStart;
       const duration = span?.duration ?? spanDuration;
+      const placement = clock.placements.find((item) => item.id === id);
+      const clipIn = Math.round((placement?.outputStart ?? outputTimeFromEdit(clock, start)) * 1000);
+      const clipOut = Math.round(
+        ((placement?.outputStart ?? outputTimeFromEdit(clock, start)) +
+          (placement?.contentDuration ?? duration)) *
+          1000,
+      );
       return {
         id,
-        inMs: entry?.caption_in_ms ?? Math.round(start * 1000),
-        outMs: entry?.caption_out_ms ?? Math.round((start + duration) * 1000),
+        inMs: entry?.caption_in_ms ?? clipIn,
+        outMs: entry?.caption_out_ms ?? clipOut,
         lane: laneForCaption(layoutNow, id),
+        clipIn,
+        clipOut,
       };
     });
-    const totalMs = Math.max(200, totalDuration * 1000);
+    const totalMs = Math.max(200, Math.round(clock.totalDuration * 1000));
     let last: Array<{ id: string; inMs: number; outMs: number; lane: number; dropLane: number }> =
       origins.map((origin) => ({ ...origin, dropLane: origin.lane }));
 
     const apply = (clientX: number, clientY: number) => {
       autoScrollBoard(clientY);
-      const deltaMs = Math.round(pxToTime(clientX - startX, pxPerSecond) * 1000);
-      const hover = laneFromClientY(clientY);
-      const dropLane = Math.abs(clientY - startY) > 10 && hover != null ? hover : null;
-      last = origins.map((origin) => ({
-        ...shiftCaptionWindow(origin.inMs, origin.outMs, deltaMs, edge, totalMs),
-        id: origin.id,
-        // Keep the origin lane in the DOM while dragging so pointer capture
-        // is not lost when the clip remounts on another track.
-        lane: origin.lane,
-        dropLane: dropLane != null ? dropLane : origin.lane,
-      }));
+      const originEdit = editTimeFromOutput(clock, origins[0]?.inMs ?? 0);
+      const nextEdit = originEdit + pxToTime(clientX - startX, pxPerSecond);
+      const deltaMs = Math.round(
+        (outputTimeFromEdit(clock, nextEdit) - (origins[0]?.inMs ?? 0) / 1000) * 1000,
+      );
+      last = origins.map((origin) => {
+        const shifted = shiftCaptionWindow(origin.inMs, origin.outMs, deltaMs, edge, totalMs);
+        const clamped = clampCaptionToClip(shifted.inMs, shifted.outMs, origin.clipIn, origin.clipOut);
+        return {
+          ...clamped,
+          id: origin.id,
+          lane: origin.lane,
+          dropLane: origin.lane,
+        };
+      });
       setCaptionDrafts(
         Object.fromEntries(
           last.map((entry) => [
@@ -993,36 +1083,14 @@ export function ReelTimelineStrip({
       } catch {
         // already released
       }
-      const layout = laneLayoutRef.current;
-      const nextLanes = { ...layout.captionLanes };
-      let lanesChanged = false;
-      const exclude = last.map((entry) => occupantId('caption', entry.id));
-      const byLane = occupancyMap(exclude);
       last.forEach((entry, index) => {
-        const nextLane = clampLane(entry.dropLane ?? entry.lane, laneCount);
-        const width = Math.max(0.2, (entry.outMs - entry.inMs) / 1000);
-        const fitted = placeOnLane(byLane.get(nextLane) ?? [], {
-          id: occupantId('caption', entry.id),
-          kind: 'caption',
-          start: entry.inMs / 1000,
-          end: entry.inMs / 1000 + width,
-        });
-        byLane.set(nextLane, [...(byLane.get(nextLane) ?? []), fitted]);
-        entry.lane = nextLane;
-        entry.inMs = Math.round(fitted.start * 1000);
-        entry.outMs = Math.round(fitted.end * 1000);
-        if (nextLane !== origins[index]?.lane) {
-          nextLanes[entry.id] = nextLane;
-          lanesChanged = true;
-        }
+        const origin = origins[index];
+        if (!origin) return;
+        const clamped = clampCaptionToClip(entry.inMs, entry.outMs, origin.clipIn, origin.clipOut);
+        entry.inMs = clamped.inMs;
+        entry.outMs = clamped.outMs;
+        entry.lane = origin.lane;
       });
-      if (lanesChanged) {
-        persistLanes({
-          ...layout,
-          laneCount,
-          captionLanes: nextLanes,
-        });
-      }
       const timesChanged = last.some((entry, index) => {
         const origin = origins[index];
         return !origin || entry.inMs !== origin.inMs || entry.outMs !== origin.outMs;
@@ -1906,26 +1974,31 @@ export function ReelTimelineStrip({
                       const segment = timelineSegments[caption.index];
                       if (!segment) return;
                       const draft = captionDrafts[segment.id];
-                      const start =
+                      const startOut =
                         draft != null
                           ? draft.inMs / 1000
                           : segment.caption_in_ms != null
                             ? segment.caption_in_ms / 1000
-                            : caption.start;
-                      const end =
+                            : outputTimeFromEdit(clock, caption.start);
+                      const endOut =
                         draft != null
                           ? draft.outMs / 1000
                           : segment.caption_out_ms != null
                             ? segment.caption_out_ms / 1000
-                            : caption.start + caption.duration;
-                      items.push({ id: `c-${segment.id}`, start, end });
+                            : outputTimeFromEdit(clock, caption.start + caption.duration);
+                      items.push({
+                        id: `c-${segment.id}`,
+                        start: editTimeFromOutput(clock, startOut),
+                        end: editTimeFromOutput(clock, endOut),
+                      });
                     });
                     laneOverlays.forEach((overlay) => {
-                      const start = (overlayDrafts[overlay.id]?.startMs ?? overlay.start_ms) / 1000;
+                      const startOut = (overlayDrafts[overlay.id]?.startMs ?? overlay.start_ms) / 1000;
+                      const durationMs = overlayDrafts[overlay.id]?.durationMs ?? overlay.duration_ms;
                       items.push({
                         id: `o-${overlay.id}`,
-                        start,
-                        end: start + Math.max(0.2, overlay.duration_ms / 1000),
+                        start: editTimeFromOutput(clock, startOut),
+                        end: editTimeFromOutput(clock, startOut + Math.max(0.2, durationMs / 1000)),
                       });
                     });
                     items.sort((left, right) => left.start - right.start);
@@ -2032,8 +2105,11 @@ export function ReelTimelineStrip({
                   })}
                   {laneOverlays.map((overlay) => {
                     const draft = overlayDrafts[overlay.id];
-                    const startSec = (draft?.startMs ?? overlay.start_ms) / 1000;
-                    const durSec = Math.max(0.2, overlay.duration_ms / 1000);
+                    const startOut = (draft?.startMs ?? overlay.start_ms) / 1000;
+                    const durationMs = draft?.durationMs ?? overlay.duration_ms;
+                    const startSec = editTimeFromOutput(clock, startOut);
+                    const endSec = editTimeFromOutput(clock, startOut + Math.max(0.2, durationMs / 1000));
+                    const durSec = Math.max(0.2, endSec - startSec);
                     const left = boardDuration > 0 ? (startSec / boardDuration) * 100 : 0;
                     const width =
                       boardDuration > 0 ? Math.max((durSec / boardDuration) * 100, 0.8) : 0.8;
@@ -2056,7 +2132,10 @@ export function ReelTimelineStrip({
                         }${draft ? ' reel-nle__clip--dragging' : ''}`}
                         style={{ left: `${left}%`, width: `${width}%`, touchAction: 'none' }}
                         title={overlayTitle}
-                        onPointerDown={(event) => beginOverlayDrag(event, overlay)}
+                        onPointerDown={(event) => {
+                          if ((event.target as HTMLElement).closest('.reel-nle__trim')) return;
+                          beginOverlayDrag(event, overlay);
+                        }}
                         onContextMenu={(event) => {
                           event.preventDefault();
                           event.stopPropagation();
@@ -2086,6 +2165,22 @@ export function ReelTimelineStrip({
                               ? 'Capa de video'
                               : overlayKindLabel(overlay.kind)}
                         </span>
+                        {onResizeOverlay && (
+                          <>
+                            <button
+                              type="button"
+                              className="reel-nle__trim reel-nle__trim--start"
+                              aria-label="Recortar inicio de la capa"
+                              onPointerDown={(event) => beginOverlayTrim(event, overlay, 'start')}
+                            />
+                            <button
+                              type="button"
+                              className="reel-nle__trim reel-nle__trim--end"
+                              aria-label="Recortar fin de la capa"
+                              onPointerDown={(event) => beginOverlayTrim(event, overlay, 'end')}
+                            />
+                          </>
+                        )}
                       </div>
                     );
                   })}
@@ -2098,18 +2193,20 @@ export function ReelTimelineStrip({
                     });
                     const label = (captionLabels[segment.id] ?? '').trim();
                     const draft = captionDrafts[segment.id] ?? null;
-                    const startSec =
+                    const startOut =
                       draft != null
                         ? draft.inMs / 1000
                         : segment.caption_in_ms != null
                           ? segment.caption_in_ms / 1000
-                          : span.start;
-                    const endSec =
+                          : outputTimeFromEdit(clock, span.start);
+                    const endOut =
                       draft != null
                         ? draft.outMs / 1000
                         : segment.caption_out_ms != null
                           ? segment.caption_out_ms / 1000
-                          : span.start + span.duration;
+                          : outputTimeFromEdit(clock, span.start + span.duration);
+                    const startSec = editTimeFromOutput(clock, startOut);
+                    const endSec = editTimeFromOutput(clock, endOut);
                     const durSec = Math.max(0.2, endSec - startSec);
                     const leftPct = boardDuration > 0 ? (startSec / boardDuration) * 100 : 0;
                     const widthPct =
@@ -2130,8 +2227,10 @@ export function ReelTimelineStrip({
                         onPointerDown={(event) => {
                           if ((event.target as HTMLElement).closest('.reel-nle__trim')) return;
                           event.stopPropagation();
-                          onSelectSegment(segment.id, 'captions');
-                          beginCaptionDrag(event, segment, span.start, span.duration, 'move');
+                          commitSelection(
+                            { kind: 'caption', id: segment.id },
+                            modifierSelect(event),
+                          );
                         }}
                         onContextMenu={(event) => openCaptionMenu(event, segment.id)}
                       >

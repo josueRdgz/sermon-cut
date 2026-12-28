@@ -37,7 +37,14 @@ from app.services.ai.schemas import (
 from app.services.ai.transcript import transcript_to_ai_inputs
 from app.services.analysis.chunking import chunk_segments, request_for_chunk
 from app.services.analysis.service import persist_candidates
+from app.services.analysis.source_window import (
+    analysis_source_window,
+    filter_segments_to_window,
+    resolve_output_kind,
+    stamp_output_kind,
+)
 from app.services.analysis.validate import validate_analysis_response
+from app.services.bible import passage_text
 from app.services.transcripts import service as transcripts_service
 
 logger = logging.getLogger(__name__)
@@ -92,6 +99,7 @@ class AnalysisManager:
         max_duration_seconds: float,
         additional_instructions: str | None,
         doctrinal_orientation: str | None,
+        output_kind: str | None = None,
     ) -> AnalysisJob:
         project = db.get(Project, project_id)
         if project is None:
@@ -155,7 +163,10 @@ class AnalysisManager:
             max_reels=max_reels,
             min_duration_seconds=min_duration_seconds,
             max_duration_seconds=max_duration_seconds,
-            additional_instructions=additional_instructions,
+            additional_instructions=stamp_output_kind(
+                additional_instructions,
+                resolve_output_kind(output_kind, additional_instructions),
+            ),
             doctrinal_orientation=orientation,
             progress=0.0,
             notice=None,
@@ -240,6 +251,21 @@ class AnalysisManager:
 
             transcript = transcripts_service.get_transcript_for_project(session, job.project_id)
             segments = transcript_to_ai_inputs(transcript)
+            output_kind = resolve_output_kind(None, job.additional_instructions)
+            source_kind = (
+                project.source_kind.value
+                if hasattr(project.source_kind, "value")
+                else str(project.source_kind or "sermon_only")
+            )
+            segments = filter_segments_to_window(
+                segments,
+                analysis_source_window(project, output_kind=output_kind),
+            )
+            if not segments:
+                raise ValidationAppError(
+                    "No hay transcripción dentro del intervalo de trabajo.",
+                    code="analysis_empty_window",
+                )
             video_duration = float(project.duration_seconds or segments[-1].end)
             settings = get_settings()
 
@@ -252,12 +278,15 @@ class AnalysisManager:
                 additional_instructions=job.additional_instructions,
                 doctrinal_orientation=job.doctrinal_orientation
                 or "cristiano reformado: centralidad de Cristo, gracia, fe, santidad",
+                output_kind=output_kind,
+                source_kind=source_kind,
             )
             base_request = AnalysisRequest(
                 metadata=SermonMetadata(
                     title=project.title,
                     preacher_name=project.preacher_name,
                     bible_reference=project.bible_reference,
+                    bible_text=passage_text(project.bible_reference),
                     church_name=project.church_name,
                     youtube_channel=project.youtube_channel,
                     duration_seconds=video_duration,

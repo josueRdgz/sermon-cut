@@ -410,6 +410,9 @@ def test_split_and_join_segment(client: TestClient, project_with_duration: str) 
     assert parts[1]["pad_before_ms"] == 0
     assert parts[1]["caption_in_ms"] is None
     assert parts[1]["caption_out_ms"] is None
+    assert parts[0]["transcript_text"]
+    assert parts[1]["transcript_text"]
+    assert parts[0]["transcript_text"] != parts[1]["transcript_text"]
     joined = client.post(
         f"/api/projects/{project_id}/reels/{reel_id}/segments/{parts[0]['id']}/join"
     )
@@ -418,6 +421,7 @@ def test_split_and_join_segment(client: TestClient, project_with_duration: str) 
     assert len(merged) == 1
     assert merged[0]["source_start_seconds"] == pytest.approx(10.0)
     assert merged[0]["source_end_seconds"] == pytest.approx(20.0)
+    assert merged[0]["transcript_text"] == "hola mundo"
 
 
 def test_join_rejects_analysis_cuts_with_a_source_gap(

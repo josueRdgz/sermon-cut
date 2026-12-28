@@ -32,6 +32,7 @@ describe('editorial presets', () => {
     });
     expect(text).toContain(ANALYSIS_OUTPUT_PRESETS.highlights.prompt);
     expect(text).toContain('culto completo');
+    expect(text).toContain('todo el culto');
     expect(text).toContain(MEDITATION_CONTEXT);
   });
 });

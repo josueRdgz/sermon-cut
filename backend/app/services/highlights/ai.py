@@ -16,6 +16,7 @@ from app.services.ai.gemini_schema import serving_json_schema
 from app.services.ai.house_style import TITLE_PACKAGING, context_block, with_house_style
 from app.services.ai.schemas import TranscriptSegmentInput
 from app.services.analysis.validate import normalize_text
+from app.services.bible import passage_text
 from app.services.highlights.salience import compact_transcript_lines as _compact_transcript_lines
 
 logger = logging.getLogger(__name__)
@@ -464,6 +465,11 @@ def _build_prompt(
         f"Título del proyecto: {project_title}",
         f"Predicador: {preacher_name or 'No indicado'}",
         f"Referencia registrada: {bible_reference or 'No indicada'}",
+        *(
+            ["Texto bíblico RV1960:", bible_passage]
+            if (bible_passage := passage_text(bible_reference))
+            else []
+        ),
         f"Iglesia: {church_name or 'No indicada'}",
         f"Intervalo confirmado: {sermon_start:.2f}-{sermon_end:.2f}s",
         f"Duración objetivo aproximada: {target_duration_seconds}s",

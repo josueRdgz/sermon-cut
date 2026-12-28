@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { ApiError } from '../api/client';
-import { splitReelSegment, updateReel, updateReelSegment } from '../api/reels';
+import { updateReel, updateReelSegment } from '../api/reels';
 import { getSubtitlePreview, listSubtitleFonts, listSubtitleTemplates } from '../api/subtitles';
 import type { Reel, SubtitleGranularity, SubtitlePosition, SubtitleStyle } from '../types/reel';
 import type { SubtitleCuePreview, SubtitlePreview, SubtitleTemplateInfo } from '../types/subtitle';
 import { captionIsOmitted } from '../utils/reelCaptions';
-import { buildOutputClock } from '../utils/reelOutputClock';
+import { buildOutputClock, outputTimeForSource } from '../utils/reelOutputClock';
 import {
   SubtitlePreviewOverlay,
   type SubtitleLayoutPatch,
@@ -48,43 +48,15 @@ const POSITION_OPTIONS: { value: SubtitlePosition; label: string }[] = [
 function sourceToOutput(reel: Reel, segmentIndex: number, sourceTime: number): number | null {
   const ordered = [...reel.segments].sort((a, b) => a.order - b.order);
   if (segmentIndex < 0 || segmentIndex >= ordered.length) return null;
+  return outputTimeForSource(buildOutputClock(ordered), segmentIndex, sourceTime);
+}
 
-  let total = 0;
-  let outputStart = 0;
-
-  for (let i = 0; i < ordered.length; i += 1) {
-    const seg = ordered[i];
-    const duration = seg.source_end_seconds - seg.source_start_seconds;
-
-    if (i === segmentIndex) {
-      const local = Math.max(0, Math.min(sourceTime - seg.source_start_seconds, duration));
-      return outputStart + local;
-    }
-
-    if (i === 0) {
-      total = duration;
-    } else {
-      const prev = ordered[i - 1];
-      let usable = 0;
-      if (prev.transition_type !== 'hard_cut') {
-        usable = Math.min(prev.transition_duration_ms / 1000, total - 0.05, duration - 0.05);
-        if (usable < 0) usable = 0;
-      }
-      total += duration - usable;
-    }
-
-    if (i + 1 < ordered.length) {
-      const next = ordered[i + 1];
-      const nextDur = next.source_end_seconds - next.source_start_seconds;
-      let usable = 0;
-      if (seg.transition_type !== 'hard_cut') {
-        usable = Math.min(seg.transition_duration_ms / 1000, total - 0.05, nextDur - 0.05);
-        if (usable < 0) usable = 0;
-      }
-      outputStart = usable > 0 ? total - usable : total;
-    }
-  }
-  return null;
+function cuePlainText(text: string): string {
+  const spoken = text.split(/\n|\\N/)[0] ?? text;
+  return spoken
+    .replace(/\{[^}]*\}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function activeCue(
@@ -96,7 +68,7 @@ function activeCue(
 }
 
 function highlightedText(cue: SubtitleCuePreview, outputTime: number): string {
-  if (!cue.highlight || cue.words.length === 0) return cue.text;
+  if (!cue.highlight || cue.words.length === 0) return cuePlainText(cue.text);
   return cue.words
     .map((word) => {
       const live = outputTime >= word.start && outputTime < word.end;
@@ -168,7 +140,7 @@ export function SubtitlePanel({
     reel.segments
       .map(
         (segment) =>
-          `${segment.id}:${segment.transcript_text ?? ''}:${segment.caption_in_ms ?? ''}:${segment.caption_out_ms ?? ''}`,
+          `${segment.id}:${segment.transcript_text ?? ''}:${segment.caption_in_ms ?? ''}:${segment.caption_out_ms ?? ''}:${(segment.caption_phrases ?? []).join('¦')}`,
       )
       .join('|'),
   ]);
@@ -223,28 +195,17 @@ export function SubtitlePanel({
   }, [reel, sourceTime, previewSegmentIndex]);
 
   const cue = activeCue(preview, outputTime);
-  const editingCue = cue != null && cueDraft !== (cue.text ?? '');
+  const editingCue = cue != null && cueDraft !== cuePlainText(cue.text ?? '');
   const liveCueText = editingCue
     ? cueDraft
     : cue && outputTime != null
       ? highlightedText(cue, outputTime)
       : null;
-  const sample = preview?.cues[0]?.text ?? 'Así dice el Señor: buscadme y viviréis.';
+  const sample = cuePlainText(preview?.cues[0]?.text ?? 'Así dice el Señor: buscadme y viviréis.');
   const stageText = liveCueText ?? sample;
-  const outputClock = useMemo(() => buildOutputClock(reel.segments), [reel.segments]);
   const cueIndex = cue && preview ? preview.cues.findIndex((item) => item === cue) : -1;
   const nextCue = cueIndex >= 0 && preview ? preview.cues[cueIndex + 1] ?? null : null;
 
-  function placementAtOutput(time: number) {
-    return (
-      outputClock.placements.find(
-        (item) => time >= item.outputStart && time < item.outputStart + item.contentDuration,
-      ) ?? null
-    );
-  }
-
-  const cueSegmentId = cue ? placementAtOutput(cue.start)?.id ?? null : null;
-  const cueSegment = reel.segments.find((item) => item.id === cueSegmentId) ?? null;
   const omittedSegments = useMemo(
     () =>
       [...reel.segments]
@@ -256,17 +217,43 @@ export function SubtitlePanel({
 
   useEffect(() => {
     const text = cue?.text ?? '';
-    setCueDraft(text);
-    const words = text.trim().split(/\s+/).filter(Boolean);
+    const plain = cuePlainText(text);
+    setCueDraft(plain);
+    const words = plain.split(/\s+/).filter(Boolean);
     setPassDraft(words.slice(-2).join(' '));
   }, [cue?.start, cue?.text]);
 
+  async function persistPhrases(nextCues: string[]) {
+    if (!preview) return;
+    const ordered = [...reel.segments].sort((a, b) => a.order - b.order);
+    const grouped: Record<string, string[]> = {};
+    for (const segment of ordered) grouped[segment.id] = [];
+    nextCues.forEach((text, index) => {
+      const cueItem = preview.cues[index];
+      const segmentIndex = cueItem?.segment_index ?? 0;
+      const segment = ordered[segmentIndex];
+      const cleaned = cuePlainText(text);
+      if (!segment || !cleaned) return;
+      grouped[segment.id].push(cleaned);
+    });
+    let updated = reel;
+    for (const segment of ordered) {
+      const phrases = grouped[segment.id] ?? [];
+      const previous = (segment.caption_phrases ?? []).join('\n');
+      if (phrases.join('\n') === previous) continue;
+      updated = await updateReelSegment(projectId, reel.id, segment.id, {
+        caption_phrases: phrases,
+      });
+    }
+    onReelUpdated(updated);
+  }
+
   async function saveCueText(nextText: string) {
-    if (!cueSegment) {
+    if (!cue || !preview || cueIndex < 0) {
       setError('Coloca el playhead sobre un subtítulo para editarlo.');
       return;
     }
-    const trimmed = nextText.trim();
+    const trimmed = cuePlainText(nextText);
     if (!trimmed) {
       setError('El subtítulo no puede quedar vacío.');
       return;
@@ -274,9 +261,10 @@ export function SubtitlePanel({
     setBusy(true);
     setError(null);
     try {
-      onReelUpdated(
-        await updateReelSegment(projectId, reel.id, cueSegment.id, { transcript_text: trimmed }),
+      const nextCues = preview.cues.map((item, index) =>
+        index === cueIndex ? trimmed : cuePlainText(item.text),
       );
+      await persistPhrases(nextCues);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo guardar el subtítulo');
     } finally {
@@ -285,8 +273,12 @@ export function SubtitlePanel({
   }
 
   async function passPhraseToNext() {
-    if (!cue || !cueSegment) {
+    if (!cue || !preview || cueIndex < 0) {
       setError('Coloca el playhead sobre un subtítulo.');
+      return;
+    }
+    if (!nextCue) {
+      setError('No hay un recuadro siguiente.');
       return;
     }
     const phrase = passDraft.trim();
@@ -294,7 +286,7 @@ export function SubtitlePanel({
       setError('Escribe la palabra o frase que debe pasar al siguiente recuadro.');
       return;
     }
-    const cueText = (cueDraft || cue.text).trim();
+    const cueText = cuePlainText(cueDraft || cue.text);
     const lower = cueText.toLowerCase();
     const phraseLower = phrase.toLowerCase();
     const at = lower.lastIndexOf(phraseLower);
@@ -307,51 +299,13 @@ export function SubtitlePanel({
       setError('Deja al menos una palabra en este recuadro.');
       return;
     }
-    const movedWord = cue.words.find((word) =>
-      phraseLower.startsWith(word.text.replace(/[.,;:!?]+$/g, '').toLowerCase()),
-    );
-    const splitAt = movedWord
-      ? placementAtOutput(movedWord.start)
-      : placementAtOutput(cue.start);
-    const sourceSeconds = splitAt
-      ? splitAt.sourceStart + Math.max(0, (movedWord?.start ?? cue.end - 0.15) - splitAt.outputStart)
-      : cueSegment.source_end_seconds - 0.15;
     setBusy(true);
     setError(null);
     try {
-      if (nextCue && placementAtOutput(nextCue.start)?.id !== cueSegment.id) {
-        const nextId = placementAtOutput(nextCue.start)?.id;
-        const nextSegment = reel.segments.find((item) => item.id === nextId);
-        onReelUpdated(
-          await updateReelSegment(projectId, reel.id, cueSegment.id, { transcript_text: kept }),
-        );
-        if (nextSegment) {
-          const joined = `${phrase} ${nextSegment.transcript_text ?? nextCue.text}`.replace(/\s+/g, ' ').trim();
-          onReelUpdated(
-            await updateReelSegment(projectId, reel.id, nextSegment.id, { transcript_text: joined }),
-          );
-        }
-      } else {
-        const splitSource = Math.min(
-          cueSegment.source_end_seconds - 0.2,
-          Math.max(cueSegment.source_start_seconds + 0.2, sourceSeconds),
-        );
-        const updated = await splitReelSegment(projectId, reel.id, cueSegment.id, splitSource);
-        const left = updated.segments.find((item) => item.id === cueSegment.id);
-        const right = updated.segments.find((item) => item.order === (left?.order ?? 0) + 1);
-        let nextReel = updated;
-        if (left) {
-          nextReel = await updateReelSegment(projectId, updated.id, left.id, {
-            transcript_text: kept,
-          });
-        }
-        if (right) {
-          nextReel = await updateReelSegment(projectId, updated.id, right.id, {
-            transcript_text: `${phrase} ${right.transcript_text ?? ''}`.replace(/\s+/g, ' ').trim(),
-          });
-        }
-        onReelUpdated(nextReel);
-      }
+      const nextCues = preview.cues.map((item) => cuePlainText(item.text));
+      nextCues[cueIndex] = kept;
+      nextCues[cueIndex + 1] = `${phrase} ${nextCues[cueIndex + 1]}`.replace(/\s+/g, ' ').trim();
+      await persistPhrases(nextCues);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo pasar la frase al siguiente recuadro');
     } finally {
@@ -404,7 +358,7 @@ export function SubtitlePanel({
       <p className="muted subtitle-panel__hint">
         {interactivePreview
           ? 'Arrastra el subtítulo en la vista previa para moverlo. Alt + rueda del ratón cambia el tamaño. Ortografía y mayúsculas se corrigen aquí, no en Cortes.'
-          : 'Abre esta pestaña para ajustar posición, tamaño y el texto del recuadro actual.'}
+          : 'Los subtítulos siguen al video. Ajusta el inicio o el fin en la línea de tiempo para cuadrarlos con la voz, y pasa palabras al siguiente recuadro aquí.'}
       </p>
 
       {omittedSegments.length > 0 && onRestoreCaptions ? (
@@ -458,7 +412,7 @@ export function SubtitlePanel({
             placeholder={cue ? 'Corrige ortografía, mayúsculas o añade un emoji con el teclado…' : 'Reproduce hasta un subtítulo para editarlo'}
             onChange={(event) => setCueDraft(event.target.value)}
             onBlur={() => {
-              if (cue && cueDraft.trim() && cueDraft.trim() !== cue.text.trim()) {
+              if (cue && cueDraft.trim() && cueDraft.trim() !== cuePlainText(cue.text)) {
                 void saveCueText(cueDraft);
               }
             }}

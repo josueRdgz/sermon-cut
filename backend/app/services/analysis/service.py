@@ -188,6 +188,14 @@ def list_candidates(
     job_id: UUID | None = None,
 ) -> list[AnalysisCandidate]:
     query = select(AnalysisCandidate).where(AnalysisCandidate.project_id == project_id)
+    if job_id is None:
+        latest = db.scalars(
+            select(AnalysisJob)
+            .where(AnalysisJob.project_id == project_id)
+            .order_by(AnalysisJob.created_at.desc())
+        ).first()
+        if latest is not None:
+            job_id = latest.id
     if job_id is not None:
         query = query.where(AnalysisCandidate.job_id == job_id)
     return list(
@@ -290,7 +298,12 @@ def _parse_json_object(raw: str | None) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _apply_clip_to_candidate(row: AnalysisCandidate, clip: ValidatedClip, *, rank: int | None = None) -> None:
+def _apply_clip_to_candidate(
+    row: AnalysisCandidate,
+    clip: ValidatedClip,
+    *,
+    rank: int | None = None,
+) -> None:
     if rank is not None:
         row.rank = rank
     row.status = AnalysisCandidateStatus.pending
@@ -362,7 +375,8 @@ def merge_candidates(
         if merged_segments and float(item["start"]) <= float(merged_segments[-1]["end"]) + 0.15:
             prev = merged_segments[-1]
             prev["end"] = max(float(prev["end"]), float(item["end"]))
-            prev["exact_text"] = f"{prev.get('exact_text', '')} {item.get('exact_text', '')}".strip()
+            joined = f"{prev.get('exact_text', '')} {item.get('exact_text', '')}"
+            prev["exact_text"] = joined.strip()
         else:
             merged_segments.append(dict(item))
     if not merged_segments:
@@ -422,10 +436,26 @@ def replace_candidate(
     if project is None:
         raise NotFoundError("Project not found.", code="project_not_found")
     transcript = transcripts_service.get_transcript_for_project(db, project_id)
-    segments = transcript_to_ai_inputs(transcript)
-    video_duration = float(project.duration_seconds or segments[-1].end)
-    settings = get_settings()
+    from app.services.analysis.source_window import (
+        analysis_source_window,
+        filter_segments_to_window,
+        resolve_output_kind,
+    )
+    from app.services.bible import passage_text
+
     job = get_job(db, candidate.job_id)
+    output_kind = resolve_output_kind(None, job.additional_instructions)
+    source_kind = (
+        project.source_kind.value
+        if hasattr(project.source_kind, "value")
+        else str(project.source_kind or "sermon_only")
+    )
+    segments = filter_segments_to_window(
+        transcript_to_ai_inputs(transcript),
+        analysis_source_window(project, output_kind=output_kind),
+    )
+    video_duration = float(project.duration_seconds or (segments[-1].end if segments else 0.0))
+    settings = get_settings()
     avoided = ", ".join(
         f"{float(item.get('start', 0)):.1f}–{float(item.get('end', 0)):.1f}s"
         for item in _parse_json_list(candidate.segments_json)
@@ -443,15 +473,18 @@ def replace_candidate(
         max_duration_seconds=job.max_duration_seconds,
         max_segments_per_reel=settings.ai_max_segments_per_reel,
         min_segment_seconds=settings.ai_min_segment_seconds,
-        additional_instructions=combined[:2000],
+        additional_instructions=combined[:2400],
         doctrinal_orientation=job.doctrinal_orientation
         or "cristiano reformado: centralidad de Cristo, gracia, fe, santidad",
+        output_kind=output_kind,
+        source_kind=source_kind,
     )
     request = AnalysisRequest(
         metadata=SermonMetadata(
             title=project.title,
             preacher_name=project.preacher_name,
             bible_reference=project.bible_reference,
+            bible_text=passage_text(project.bible_reference),
             church_name=project.church_name,
             youtube_channel=project.youtube_channel,
             duration_seconds=video_duration,

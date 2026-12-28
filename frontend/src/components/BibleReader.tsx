@@ -42,7 +42,7 @@ function citationLabel(bookName: string, chapter: number, numbers: number[]): st
   return `${bookName} ${chapter}:${numbers.join(', ')}`;
 }
 
-export function BibleReader() {
+export function BibleReader({ onUseText }: { onUseText?: (text: string) => void } = {}) {
   const [books, setBooks] = useState<BibleBookIndex[]>([]);
   const [bookId, setBookId] = useState('JHN');
   const [chapter, setChapter] = useState(3);
@@ -190,6 +190,16 @@ export function BibleReader() {
           <Button variant="secondary" size="sm" onClick={() => void copyChapter()} disabled={verses.length === 0}>
             Copiar capítulo
           </Button>
+          {onUseText ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={selectedVerses.length === 0}
+              onClick={() => onUseText(formatSelectedVerses(bookName, chapter, selectedVerses))}
+            >
+              Usar en el texto
+            </Button>
+          ) : null}
         </div>
       </div>
       {loading ? <p className={`${styles.status} muted`}>Cargando…</p> : null}

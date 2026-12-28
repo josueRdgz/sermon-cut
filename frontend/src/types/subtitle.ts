@@ -26,6 +26,7 @@ export interface SubtitleCuePreview {
   text: string;
   highlight: boolean;
   words: { text: string; start: number; end: number }[];
+  segment_index?: number;
 }
 
 export interface SubtitlePreview {

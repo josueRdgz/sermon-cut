@@ -70,7 +70,7 @@ export const ANALYSIS_OUTPUT_PRESETS: Record<
   },
   highlights: {
     label: 'Highlights',
-    hint: 'Resumen más largo con los mejores momentos.',
+    hint: 'Los mejores momentos de la predicación, o del culto si no recortaste solo el sermón.',
     minDuration: 90,
     maxDuration: 360,
     prompt:
@@ -80,10 +80,17 @@ export const ANALYSIS_OUTPUT_PRESETS: Record<
   },
 };
 
-export function sourceKindPrompt(sourceKind: 'full_service' | 'sermon_only'): string {
-  return sourceKind === 'full_service'
-    ? 'Fuente: culto completo. Ignora cantos, anuncios y saludos; prioriza la predicación.'
-    : 'Fuente: solo la predicación.';
+export function sourceKindPrompt(
+  sourceKind: 'full_service' | 'sermon_only',
+  outputKind: AnalysisOutputKind = 'shorts',
+): string {
+  if (sourceKind === 'full_service') {
+    if (outputKind === 'highlights') {
+      return 'Fuente: culto completo. Elige los mejores momentos de todo el culto: predicación, adoración, oración o testimonio, si son fieles y publicables.';
+    }
+    return 'Fuente: culto completo. Ignora cantos, anuncios y saludos; prioriza la predicación.';
+  }
+  return 'Fuente: solo la predicación.';
 }
 
 export function extraEditorialInstructions(text: string): string | null {
@@ -97,7 +104,11 @@ export function buildAnalysisInstructions(options: {
   sourceKind: 'full_service' | 'sermon_only';
   styleText: string;
 }): string {
-  return [ANALYSIS_OUTPUT_PRESETS[options.outputKind].prompt, sourceKindPrompt(options.sourceKind), options.styleText.trim()]
+  return [
+    ANALYSIS_OUTPUT_PRESETS[options.outputKind].prompt,
+    sourceKindPrompt(options.sourceKind, options.outputKind),
+    options.styleText.trim(),
+  ]
     .filter(Boolean)
     .join('\n\n')
     .slice(0, 2400);

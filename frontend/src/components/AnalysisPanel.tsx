@@ -181,6 +181,7 @@ export function AnalysisPanel({
           sourceKind,
           styleText: instructions,
         }),
+        output_kind: outputKind,
       });
       setJob(started);
     } catch (err) {

@@ -44,6 +44,7 @@ export interface ReelSegment {
   manual_crop_zoom?: number | null;
   caption_in_ms?: number | null;
   caption_out_ms?: number | null;
+  caption_phrases?: string[];
   volume_keyframes?: { t_ms: number; gain: number }[];
   audio_offset_ms?: number;
   pad_before_ms?: number;
@@ -147,6 +148,7 @@ export interface ReelSegmentUpdatePayload {
   transition_duration_ms?: number;
   caption_in_ms?: number | null;
   caption_out_ms?: number | null;
+  caption_phrases?: string[] | null;
   volume_keyframes?: { t_ms: number; gain: number }[];
   audio_offset_ms?: number;
   pad_before_ms?: number;

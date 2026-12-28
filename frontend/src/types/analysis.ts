@@ -22,6 +22,7 @@ export interface AnalysisStartPayload {
   max_duration_seconds: number;
   additional_instructions?: string | null;
   doctrinal_orientation?: string | null;
+  output_kind?: 'shorts' | 'highlights';
 }
 
 export interface AnalysisCandidateSegment {

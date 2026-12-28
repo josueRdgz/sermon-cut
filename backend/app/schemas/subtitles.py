@@ -41,6 +41,7 @@ class SubtitleCuePreview(BaseModel):
     text: str
     highlight: bool = False
     words: list[dict[str, float | str]] = Field(default_factory=list)
+    segment_index: int = 0
 
 
 class SubtitlePreviewResponse(BaseModel):

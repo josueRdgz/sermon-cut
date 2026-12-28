@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from app.models.reel import Reel, ReelSegment
 from app.models.transcript import Transcript
+from app.services.reels import service as reels_service
 from app.services.subtitles.ass import render_ass_document, write_ass_file
 from app.services.subtitles.cues import (
     CueBuildResult,
@@ -67,6 +69,26 @@ def caption_windows_for_segments(
     return windows
 
 
+def caption_phrases_for_segments(segments: list[ReelSegment]) -> list[list[str] | None]:
+    phrases: list[list[str] | None] = []
+    for item in segments:
+        raw = getattr(item, "caption_phrases_json", None)
+        if not raw:
+            phrases.append(None)
+            continue
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            phrases.append(None)
+            continue
+        if not isinstance(data, list):
+            phrases.append(None)
+            continue
+        cleaned = [str(part).strip() for part in data if str(part).strip()]
+        phrases.append(cleaned or None)
+    return phrases
+
+
 def transcript_to_source_segments(transcript: Transcript | None) -> list[SourceSegment]:
     if transcript is None:
         return []
@@ -117,17 +139,13 @@ def build_subtitle_artifacts(
             source_end=item.source_end_seconds,
             transition_type=item.transition_type.value,
             transition_duration_ms=item.transition_duration_ms,
+            pad_before_ms=getattr(item, "pad_before_ms", 0) or 0,
         )
         for item in ordered
     ]
     # Per-cut captions saved in the Reel editor — strip empties to None.
     fallback_texts = [
-        (
-            item.transcript_text.strip()
-            if item.transcript_text and item.transcript_text.strip()
-            else None
-        )
-        for item in ordered
+        reels_service.collapse_repeated_caption(item.transcript_text) for item in ordered
     ]
     source_segments = transcript_to_source_segments(transcript)
 
@@ -137,6 +155,7 @@ def build_subtitle_artifacts(
         fallback_texts=fallback_texts,
         options=opts,
         caption_windows=caption_windows_for_segments(ordered),
+        caption_phrases=caption_phrases_for_segments(ordered),
     )
     if not result.cues:
         return None

@@ -24,8 +24,8 @@ from app.schemas.reel import (
     ReelSegmentUpdate,
     ReelUpdate,
 )
-from app.services.audio.volume_envelope import dump_keyframes, parse_keyframes
 from app.services import projects as projects_service
+from app.services.audio.volume_envelope import dump_keyframes, parse_keyframes
 from app.services.reels.validate import (
     SegmentTiming,
     content_duration_seconds,
@@ -53,6 +53,67 @@ def _timing_view(segments: list[ReelSegment]) -> list[SegmentTiming]:
     ]
 
 
+def collapse_repeated_caption(text: str | None) -> str | None:
+    """Undo captions that were concatenated onto themselves by split/join loops."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return None
+    tokens = cleaned.split()
+    count = len(tokens)
+    if count >= 8:
+        for size in range(1, count // 3 + 1):
+            if count % size != 0:
+                continue
+            repeats = count // size
+            if repeats < 3:
+                continue
+            block = tokens[:size]
+            if tokens == block * repeats:
+                return " ".join(block)
+    return cleaned
+
+
+def split_caption_text(
+    text: str | None,
+    *,
+    start: float,
+    cut: float,
+    end: float,
+) -> tuple[str | None, str | None]:
+    cleaned = collapse_repeated_caption(text)
+    if not cleaned:
+        return None, None
+    tokens = cleaned.split()
+    if len(tokens) < 2 or end <= start:
+        return cleaned, cleaned
+    ratio = min(1.0, max(0.0, (cut - start) / (end - start)))
+    index = max(1, min(len(tokens) - 1, round(ratio * len(tokens))))
+    return " ".join(tokens[:index]), " ".join(tokens[index:])
+
+
+def join_caption_text(left: str | None, right: str | None) -> str | None:
+    first = collapse_repeated_caption(left) or ""
+    second = collapse_repeated_caption(right) or ""
+    if not first:
+        return second or None
+    if not second or first == second:
+        return first
+    return f"{first} {second}"
+
+
+def _caption_phrases(segment: ReelSegment) -> list[str]:
+    raw = getattr(segment, "caption_phrases_json", None)
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, list):
+        return []
+    return [str(item).strip() for item in data if str(item).strip()]
+
+
 def _segment_response(segment: ReelSegment) -> ReelSegmentResponse:
     return ReelSegmentResponse(
         id=segment.id,
@@ -60,7 +121,7 @@ def _segment_response(segment: ReelSegment) -> ReelSegmentResponse:
         order=segment.order,
         source_start_seconds=segment.source_start_seconds,
         source_end_seconds=segment.source_end_seconds,
-        transcript_text=segment.transcript_text,
+        transcript_text=collapse_repeated_caption(segment.transcript_text),
         transition_type=segment.transition_type,
         transition_duration_ms=segment.transition_duration_ms,
         duration_seconds=segment.source_end_seconds - segment.source_start_seconds,
@@ -72,6 +133,7 @@ def _segment_response(segment: ReelSegment) -> ReelSegmentResponse:
         narrative_category=getattr(segment, "narrative_category", None),
         caption_in_ms=getattr(segment, "caption_in_ms", None),
         caption_out_ms=getattr(segment, "caption_out_ms", None),
+        caption_phrases=_caption_phrases(segment),
         volume_keyframes=parse_keyframes(getattr(segment, "volume_keyframes_json", None)),
         audio_offset_ms=getattr(segment, "audio_offset_ms", 0) or 0,
         pad_before_ms=getattr(segment, "pad_before_ms", 0) or 0,
@@ -342,6 +404,17 @@ def update_segment(
         raise ValidationAppError("No fields to update.", code="empty_update")
     if "volume_keyframes" in data:
         data["volume_keyframes_json"] = dump_keyframes(data.pop("volume_keyframes"))
+    if "transcript_text" in data:
+        data["transcript_text"] = collapse_repeated_caption(data.get("transcript_text"))
+    if "caption_phrases" in data:
+        phrases = data.pop("caption_phrases")
+        if phrases:
+            cleaned = [str(item).strip() for item in phrases if str(item).strip()]
+            data["caption_phrases_json"] = (
+                json.dumps(cleaned, ensure_ascii=False) if cleaned else None
+            )
+        else:
+            data["caption_phrases_json"] = None
 
     start = data.get("source_start_seconds", segment.source_start_seconds)
     end = data.get("source_end_seconds", segment.source_end_seconds)
@@ -406,11 +479,17 @@ def split_segment(
             "El corte debe quedar dentro del clip, con margen a ambos lados.",
             code="split_out_of_range",
         )
+    left_text, right_text = split_caption_text(
+        segment.transcript_text,
+        start=start,
+        cut=cut,
+        end=end,
+    )
     right = ReelSegment(
         order=segment.order + 1,
         source_start_seconds=cut,
         source_end_seconds=end,
-        transcript_text=segment.transcript_text,
+        transcript_text=right_text,
         transition_type=segment.transition_type,
         transition_duration_ms=segment.transition_duration_ms,
         manual_crop_x=segment.manual_crop_x,
@@ -418,11 +497,14 @@ def split_segment(
         manual_crop_zoom=segment.manual_crop_zoom,
         caption_in_ms=None,
         caption_out_ms=None,
+        caption_phrases_json=None,
         volume_keyframes_json=segment.volume_keyframes_json,
         audio_offset_ms=getattr(segment, "audio_offset_ms", 0) or 0,
         pad_before_ms=0,
     )
     segment.source_end_seconds = cut
+    segment.transcript_text = left_text
+    segment.caption_phrases_json = None
     segment.transition_type = TransitionType.hard_cut
     segment.transition_duration_ms = 0
     for other in reel.segments:
@@ -466,18 +548,12 @@ def join_segment(
         video_duration=_video_duration(project),
         label="Segment",
     )
-    texts = [
-        part.strip()
-        for part in (segment.transcript_text or "", nxt.transcript_text or "")
-        if part and part.strip()
-    ]
     segment.source_start_seconds = new_start
     segment.source_end_seconds = new_end
-    segment.transcript_text = " ".join(texts) if texts else segment.transcript_text
+    segment.transcript_text = join_caption_text(segment.transcript_text, nxt.transcript_text)
     segment.transition_type = nxt.transition_type
     segment.transition_duration_ms = nxt.transition_duration_ms
-    if nxt.caption_out_ms is not None:
-        segment.caption_out_ms = nxt.caption_out_ms
+    segment.caption_phrases_json = None
     reel.segments.remove(nxt)
     _renumber(list(reel.segments))
     _touch(reel)

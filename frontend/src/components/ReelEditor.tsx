@@ -51,7 +51,7 @@ import {
   splitTooCloseToEdge,
 } from '../utils/reelTrim';
 import { collectLaneOccupants, occupantId, placeOnLane, placeTextOverlay } from '../utils/laneOccupancy';
-import { captionIsOmitted, captionWindowForPlacement } from '../utils/reelCaptions';
+import { captionIsOmitted, captionWindowForPlacement, clampCaptionToClip } from '../utils/reelCaptions';
 import { laneForCaption, laneForSegment, loadLaneLayout } from '../utils/nleLanes';
 import { buildClipSpans, buildSourceGaps } from '../utils/reelTimelineStrip';
 import { isNleHotkeyTarget, isReelEditorHotkeysActive } from '../utils/nleHotkeys';
@@ -400,8 +400,8 @@ export function ReelEditor({
   }
   const segmentPersistTimerRef = useRef<number | null>(null);
   const overlayPersistTimerRef = useRef<number | null>(null);
-  const pendingSegmentWorkRef = useRef<(() => Promise<void>) | null>(null);
-  const pendingOverlayWorkRef = useRef<(() => Promise<void>) | null>(null);
+  const pendingSegmentWorkRef = useRef<Array<() => Promise<void>>>([]);
+  const pendingOverlayWorkRef = useRef<Array<() => Promise<void>>>([]);
   const assembledVideoRef = useRef<HTMLVideoElement>(null);
   const reloadEpochRef = useRef(0);
   const previewIndexRef = useRef(0);
@@ -541,9 +541,20 @@ export function ReelEditor({
     const timer = window.setTimeout(() => {
       setAudioOffsetSaving(true);
       updateReelSegment(projectId, reelId, segmentId, { audio_offset_ms: offset })
-        .then((updated) => {
+        .then(() => {
           if (cancelled) return;
-          replaceReel(updated);
+          setReels((prev) =>
+            prev.map((reel) =>
+              reel.id !== reelId
+                ? reel
+                : {
+                    ...reel,
+                    segments: reel.segments.map((item) =>
+                      item.id === segmentId ? { ...item, audio_offset_ms: offset } : item,
+                    ),
+                  },
+            ),
+          );
         })
         .catch((err: unknown) => {
           if (!cancelled) {
@@ -846,8 +857,7 @@ export function ReelEditor({
     );
     debounceSegmentPersist(async () => {
       try {
-        const updated = await updateReelSegment(projectId, activeReel.id, segment.id, payload);
-        replaceReel(updated);
+        await updateReelSegment(projectId, activeReel.id, segment.id, payload);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'No se pudo actualizar el fragmento');
         void reload();
@@ -1020,15 +1030,15 @@ export function ReelEditor({
       segmentPersistTimerRef.current = null;
     }
     const segmentWork = pendingSegmentWorkRef.current;
-    pendingSegmentWorkRef.current = null;
-    if (segmentWork) await segmentWork();
+    pendingSegmentWorkRef.current = [];
+    for (const work of segmentWork) await work();
     if (overlayPersistTimerRef.current != null) {
       window.clearTimeout(overlayPersistTimerRef.current);
       overlayPersistTimerRef.current = null;
     }
     const overlayWork = pendingOverlayWorkRef.current;
-    pendingOverlayWorkRef.current = null;
-    if (overlayWork) await overlayWork();
+    pendingOverlayWorkRef.current = [];
+    for (const work of overlayWork) await work();
   }
 
   async function clearFragmentCaption(segment: ReelSegment) {
@@ -1076,28 +1086,28 @@ export function ReelEditor({
   }
 
   function debounceSegmentPersist(run: () => Promise<void>) {
-    pendingSegmentWorkRef.current = run;
+    pendingSegmentWorkRef.current.push(run);
     if (segmentPersistTimerRef.current != null) {
       window.clearTimeout(segmentPersistTimerRef.current);
     }
     segmentPersistTimerRef.current = window.setTimeout(() => {
       segmentPersistTimerRef.current = null;
       const work = pendingSegmentWorkRef.current;
-      pendingSegmentWorkRef.current = null;
-      if (work) void work();
+      pendingSegmentWorkRef.current = [];
+      void work.reduce((chain, item) => chain.then(item), Promise.resolve());
     }, 300);
   }
 
   function debounceOverlayPersist(run: () => Promise<void>) {
-    pendingOverlayWorkRef.current = run;
+    pendingOverlayWorkRef.current.push(run);
     if (overlayPersistTimerRef.current != null) {
       window.clearTimeout(overlayPersistTimerRef.current);
     }
     overlayPersistTimerRef.current = window.setTimeout(() => {
       overlayPersistTimerRef.current = null;
       const work = pendingOverlayWorkRef.current;
-      pendingOverlayWorkRef.current = null;
-      if (work) void work();
+      pendingOverlayWorkRef.current = [];
+      void work.reduce((chain, item) => chain.then(item), Promise.resolve());
     }, 300);
   }
 
@@ -1130,10 +1140,9 @@ export function ReelEditor({
     if (!persist) return;
     debounceSegmentPersist(async () => {
       try {
-        const updated = await updateReelSegment(projectId, activeReel.id, id, {
+        await updateReelSegment(projectId, activeReel.id, id, {
           pad_before_ms: nextPad,
         });
-        replaceReel(updated);
       } catch (err) {
         if (err instanceof ApiError && err.code === 'request_cancelled') return;
         setError(err instanceof Error ? err.message : 'No se pudo mover el video');
@@ -1159,12 +1168,11 @@ export function ReelEditor({
     );
     debounceSegmentPersist(async () => {
       try {
-        const updated = await reorderReelSegments(
+        await reorderReelSegments(
           projectId,
           activeReel.id,
           orderedIds.map((id, order) => ({ id, order })),
         );
-        replaceReel(updated);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'No se pudo reordenar');
       }
@@ -1204,11 +1212,39 @@ export function ReelEditor({
     );
     debounceSegmentPersist(async () => {
       try {
-        const updated = await updateReelSegment(projectId, activeReel.id, id, nextPatch);
-        replaceReel(updated);
+        await updateReelSegment(projectId, activeReel.id, id, nextPatch);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Ajuste inválido');
         void reload();
+      }
+    });
+  }
+
+  function handleResizeOverlay(id: string, startMs: number, durationMs: number) {
+    if (!activeReel) return;
+    const nextStart = Math.max(0, Math.round(startMs));
+    const nextDuration = Math.max(200, Math.round(durationMs));
+    setOverlays((prev) =>
+      prev.map((overlay) =>
+        overlay.id === id ? { ...overlay, start_ms: nextStart, duration_ms: nextDuration } : overlay,
+      ),
+    );
+    debounceOverlayPersist(async () => {
+      try {
+        const updated = await updateOverlay(projectId, activeReel.id, id, {
+          start_ms: nextStart,
+          duration_ms: nextDuration,
+        });
+        setOverlays((prev) =>
+          prev.map((entry) => {
+            if (entry.id !== updated.id) return entry;
+            if (entry.start_ms !== nextStart || entry.duration_ms !== nextDuration) return entry;
+            return updated;
+          }),
+        );
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'No se pudo ajustar la capa');
+        void reloadOverlays(activeReel.id);
       }
     });
   }
@@ -1233,11 +1269,18 @@ export function ReelEditor({
           segments: reel.segments.map((segment) => {
             const next = byId.get(segment.id);
             if (!next) return segment;
-            const nextIn = Math.max(0, next.inMs);
+            const clock = buildOutputClock(reel.segments);
+            const placement = clock.placements.find((item) => item.id === segment.id);
+            const clipIn = Math.round((placement?.outputStart ?? 0) * 1000);
+            const clipOut = Math.round(
+              ((placement?.outputStart ?? 0) + (placement?.contentDuration ?? segment.duration_seconds)) *
+                1000,
+            );
+            const clamped = clampCaptionToClip(next.inMs, next.outMs, clipIn, clipOut);
             return {
               ...segment,
-              caption_in_ms: nextIn,
-              caption_out_ms: Math.max(nextIn + 200, next.outMs),
+              caption_in_ms: clamped.inMs,
+              caption_out_ms: clamped.outMs,
             };
           }),
         };
@@ -1246,15 +1289,19 @@ export function ReelEditor({
     if (!persist) return;
     debounceSegmentPersist(async () => {
       try {
-        let updated = activeReel;
+        const clock = buildOutputClock(activeReel.segments);
         for (const item of items) {
-          const nextIn = Math.max(0, item.inMs);
-          updated = await updateReelSegment(projectId, activeReel.id, item.id, {
-            caption_in_ms: nextIn,
-            caption_out_ms: Math.max(nextIn + 200, item.outMs),
+          const placement = clock.placements.find((entry) => entry.id === item.id);
+          const clipIn = Math.round((placement?.outputStart ?? 0) * 1000);
+          const clipOut = Math.round(
+            ((placement?.outputStart ?? 0) + (placement?.contentDuration ?? 0.2)) * 1000,
+          );
+          const clamped = clampCaptionToClip(item.inMs, item.outMs, clipIn, clipOut);
+          await updateReelSegment(projectId, activeReel.id, item.id, {
+            caption_in_ms: clamped.inMs,
+            caption_out_ms: clamped.outMs,
           });
         }
-        replaceReel(updated);
       } catch (err) {
         if (err instanceof ApiError && err.code === 'request_cancelled') return;
         setError(err instanceof Error ? err.message : 'No se pudo mover el subtítulo');
@@ -1332,7 +1379,13 @@ export function ReelEditor({
             start_ms: item.startMs,
             z_index: item.lane,
           });
-          setOverlays((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
+          setOverlays((prev) =>
+            prev.map((entry) => {
+              if (entry.id !== updated.id) return entry;
+              if (entry.start_ms !== item.startMs || entry.z_index !== item.lane) return entry;
+              return updated;
+            }),
+          );
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'No se pudo mover el overlay');
@@ -1526,10 +1579,9 @@ export function ReelEditor({
     );
     debounceSegmentPersist(async () => {
       try {
-        const updated = await updateReelSegment(projectId, activeReel.id, segmentId, {
+        await updateReelSegment(projectId, activeReel.id, segmentId, {
           volume_keyframes: points,
         });
-        replaceReel(updated);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'No se pudo guardar el volumen');
       }
@@ -2330,13 +2382,22 @@ export function ReelEditor({
     setAudioOffsetSaving(true);
     setError(null);
     try {
-      const updated = await updateReelSegment(
-        projectId,
-        activeReel.id,
-        editingSegmentIdRef.current,
-        { audio_offset_ms: offsetMs },
+      const segmentId = editingSegmentIdRef.current;
+      await updateReelSegment(projectId, activeReel.id, segmentId, {
+        audio_offset_ms: offsetMs,
+      });
+      setReels((prev) =>
+        prev.map((reel) =>
+          reel.id !== activeReel.id
+            ? reel
+            : {
+                ...reel,
+                segments: reel.segments.map((item) =>
+                  item.id === segmentId ? { ...item, audio_offset_ms: offsetMs } : item,
+                ),
+              },
+        ),
       );
-      replaceReel(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo guardar la sincronía de audio');
     } finally {
@@ -2835,9 +2896,15 @@ export function ReelEditor({
       }
       if (segmentPersistTimerRef.current != null) {
         window.clearTimeout(segmentPersistTimerRef.current);
+        const work = pendingSegmentWorkRef.current;
+        pendingSegmentWorkRef.current = [];
+        void work.reduce((chain, item) => chain.then(item), Promise.resolve());
       }
       if (overlayPersistTimerRef.current != null) {
         window.clearTimeout(overlayPersistTimerRef.current);
+        const work = pendingOverlayWorkRef.current;
+        pendingOverlayWorkRef.current = [];
+        void work.reduce((chain, item) => chain.then(item), Promise.resolve());
       }
       if (cutTimerRef.current != null) {
         window.clearTimeout(cutTimerRef.current);
@@ -2892,7 +2959,8 @@ export function ReelEditor({
     return labels;
   }, [orderedSegments, timedTranscript, transcriptDrafts]);
 
-  function selectTimelineSegment(segmentId: string, _track: TimelineTrackKind) {
+  function selectTimelineSegment(segmentId: string, track: TimelineTrackKind) {
+    void track;
     setEditingSegmentId(segmentId);
     setSelectedOverlayId(null);
     setSelectedGapKey(null);
@@ -4046,6 +4114,7 @@ export function ReelEditor({
             onApplyTransition={handleApplyTransition}
             onMoveOverlay={handleMoveOverlay}
             onMoveOverlays={handleMoveOverlays}
+            onResizeOverlay={handleResizeOverlay}
             onDropAsset={(assetId, outputSeconds, lane) =>
               void handleDropAsset(assetId, outputSeconds, lane)
             }

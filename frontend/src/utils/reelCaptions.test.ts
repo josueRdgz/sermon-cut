@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { captionIsOmitted, captionWindowForPlacement, OMITTED_CAPTION } from './reelCaptions';
+import {
+  captionIsOmitted,
+  captionWindowForPlacement,
+  clampCaptionToClip,
+  OMITTED_CAPTION,
+} from './reelCaptions';
 
 describe('captionIsOmitted', () => {
   it('treats a zero-width window as removed', () => {
@@ -21,5 +26,12 @@ describe('captionWindowForPlacement', () => {
       caption_in_ms: 2500,
       caption_out_ms: 6500,
     });
+  });
+});
+
+describe('clampCaptionToClip', () => {
+  it('keeps the caption on its clip with a small sync slack', () => {
+    expect(clampCaptionToClip(0, 8000, 2000, 6000)).toEqual({ inMs: 1600, outMs: 6400 });
+    expect(clampCaptionToClip(2500, 5000, 2000, 6000)).toEqual({ inMs: 2500, outMs: 5000 });
   });
 });

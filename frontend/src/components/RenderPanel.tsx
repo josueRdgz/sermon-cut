@@ -121,7 +121,6 @@ export function RenderPanel({
   reelId,
   reelAspectRatio,
   segments,
-  audioOffsetMs: _audioOffsetMs,
   onBeforeStart,
   onGoToCuts,
   framingMode = 'center_crop',

@@ -17,3 +17,23 @@ export function captionWindowForPlacement(startSec: number, durationSec: number)
     caption_out_ms: Math.max(inMs + 200, Math.round((startSec + durationSec) * 1000)),
   };
 }
+
+const CAPTION_SYNC_SLACK_MS = 400;
+
+/** Keep a caption on its video clip, with a small slack so it can match the voice. */
+export function clampCaptionToClip(
+  inMs: number,
+  outMs: number,
+  clipStartMs: number,
+  clipEndMs: number,
+): { inMs: number; outMs: number } {
+  const minIn = Math.max(0, clipStartMs - CAPTION_SYNC_SLACK_MS);
+  const maxOut = Math.max(minIn + 200, clipEndMs + CAPTION_SYNC_SLACK_MS);
+  let nextIn = Math.max(minIn, Math.round(inMs));
+  let nextOut = Math.min(maxOut, Math.round(outMs));
+  if (nextOut < nextIn + 200) {
+    nextOut = Math.min(maxOut, nextIn + 200);
+    nextIn = Math.max(minIn, nextOut - 200);
+  }
+  return { inMs: nextIn, outMs: nextOut };
+}

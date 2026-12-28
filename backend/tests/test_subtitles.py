@@ -182,7 +182,7 @@ def test_saved_cut_caption_is_authoritative() -> None:
 
 
 def test_saved_caption_overrides_identical_whisper_tokens() -> None:
-    """Even when tokens match Whisper, a saved caption is still the burn-in source."""
+    """Matching cut text keeps Whisper clocks so the subtitle follows the voice."""
     reel = [TimelineSegment(0.0, 4.0)]
     transcript = [
         SourceSegment(
@@ -206,12 +206,42 @@ def test_saved_caption_overrides_identical_whisper_tokens() -> None:
         ),
     )
     assert len(result.cues) >= 1
-    # Synthesized packing spans the full cut, not the short Whisper word clocks.
     assert result.cues[0].start == pytest.approx(0.0, abs=1e-3)
-    assert result.cues[-1].end == pytest.approx(4.0, abs=1e-3)
+    assert result.cues[-1].end == pytest.approx(2.0, abs=1e-3)
     joined = " ".join(cue.text for cue in result.cues)
-    assert "Hola" in joined
-    assert "Mundo" in joined
+    assert "hola" in joined.lower()
+    assert "mundo" in joined.lower()
+
+
+def test_caption_phrases_move_words_without_losing_clocks() -> None:
+    reel = [TimelineSegment(0.0, 6.0)]
+    transcript = [
+        SourceSegment(
+            text="uno dos tres cuatro",
+            start=0.0,
+            end=6.0,
+            words=[
+                SourceWord("uno", 0.0, 1.0),
+                SourceWord("dos", 1.0, 2.0),
+                SourceWord("tres", 2.0, 3.0),
+                SourceWord("cuatro", 3.0, 4.0),
+            ],
+        )
+    ]
+    result = build_cues_for_reel(
+        reel_segments=reel,
+        transcript_segments=transcript,
+        fallback_texts=[None],
+        options=SubtitleOptions(
+            style="reformed_sober",
+            granularity=SubtitleGranularity.phrase,
+            max_words=6,
+        ),
+        caption_phrases=[["uno dos", "tres cuatro"]],
+    )
+    assert [cue.text for cue in result.cues] == ["uno dos", "tres cuatro"]
+    assert result.cues[0].end == pytest.approx(2.0, abs=1e-3)
+    assert result.cues[1].start == pytest.approx(2.0, abs=1e-3)
 
 
 def test_edited_fallback_fills_incomplete_word_mapping() -> None:
