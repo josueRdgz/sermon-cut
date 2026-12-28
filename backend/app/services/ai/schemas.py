@@ -9,11 +9,13 @@ class AnalysisPreferences(BaseModel):
     """User preferences that steer the editorial selection."""
 
     max_reels: int = Field(default=5, ge=1, le=20)
-    min_duration_seconds: float = Field(default=25.0, ge=5.0, le=120.0)
-    max_duration_seconds: float = Field(default=45.0, ge=10.0, le=180.0)
+    min_duration_seconds: float = Field(default=25.0, ge=5.0, le=600.0)
+    max_duration_seconds: float = Field(default=45.0, ge=10.0, le=900.0)
     max_segments_per_reel: int = Field(default=3, ge=1, le=10)
     min_segment_seconds: float = Field(default=8.0, ge=1.0, le=60.0)
-    additional_instructions: str | None = Field(default=None, max_length=2000)
+    additional_instructions: str | None = Field(default=None, max_length=2400)
+    output_kind: str = Field(default="shorts", max_length=24)
+    source_kind: str = Field(default="sermon_only", max_length=24)
     # Doctrinal / editorial orientation (e.g. "reformed", "christocentric").
     doctrinal_orientation: str = Field(
         default="cristiano reformado: centralidad de Cristo, gracia, fe, santidad",
@@ -35,6 +37,7 @@ class SermonMetadata(BaseModel):
     title: str
     preacher_name: str | None = None
     bible_reference: str | None = None
+    bible_text: str | None = None
     church_name: str
     youtube_channel: str
     duration_seconds: float
@@ -124,3 +127,4 @@ class ProviderResult(BaseModel):
     response: AnalysisResponse
     usage: ProviderUsage | None = None
     raw_text: str | None = None
+    notice: str | None = None

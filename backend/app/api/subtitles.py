@@ -12,17 +12,21 @@ from app.db.session import get_db
 from app.models.reel import SubtitleStyle
 from app.schemas.subtitles import (
     SubtitleCuePreview,
+    SubtitleFontInfo,
+    SubtitleFontListResponse,
     SubtitlePreviewResponse,
     SubtitleTemplateInfo,
     SubtitleTemplateListResponse,
 )
 from app.services.reels import service as reels_service
 from app.services.subtitles import (
+    caption_phrases_for_segments,
     caption_windows_for_segments,
     options_for_reel,
     transcript_to_source_segments,
 )
 from app.services.subtitles.cues import build_cues_for_reel
+from app.services.subtitles.fonts import list_available_fonts
 from app.services.subtitles.templates import TEMPLATES
 from app.services.subtitles.timeline import TimelineSegment
 from app.services.transcripts import service as transcripts_service
@@ -45,10 +49,19 @@ def list_subtitle_templates() -> SubtitleTemplateListResponse:
             default_uppercase=template.default_uppercase,
             default_margin_bottom=template.default_margin_bottom,
             default_granularity=template.default_granularity.value,  # type: ignore[arg-type]
+            default_bold=template.bold,
+            default_italic=template.italic,
         )
         for template in TEMPLATES.values()
     ]
     return SubtitleTemplateListResponse(items=items)
+
+
+@router.get("/subtitle-fonts", response_model=SubtitleFontListResponse)
+def list_subtitle_fonts() -> SubtitleFontListResponse:
+    return SubtitleFontListResponse(
+        items=[SubtitleFontInfo(family=name) for name in list_available_fonts()]
+    )
 
 
 @router.get(
@@ -76,13 +89,17 @@ def preview_subtitles(
                 source_end=item.source_end_seconds,
                 transition_type=item.transition_type.value,
                 transition_duration_ms=item.transition_duration_ms,
+                pad_before_ms=getattr(item, "pad_before_ms", 0) or 0,
             )
             for item in ordered
         ],
         transcript_segments=transcript_to_source_segments(transcript),
-        fallback_texts=[item.transcript_text for item in ordered],
+        fallback_texts=[
+            reels_service.collapse_repeated_caption(item.transcript_text) for item in ordered
+        ],
         options=options,
         caption_windows=caption_windows_for_segments(ordered),
+        caption_phrases=caption_phrases_for_segments(ordered),
     )
     cues = [
         SubtitleCuePreview(
@@ -94,6 +111,7 @@ def preview_subtitles(
                 {"text": word.text, "start": word.start, "end": word.end}
                 for word in cue.words
             ],
+            segment_index=cue.segment_index,
         )
         for cue in result.cues
     ]

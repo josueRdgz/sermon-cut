@@ -11,6 +11,8 @@ export interface AnalysisProviderStatus {
   gemini_configured: boolean;
   gemini_sdk_installed: boolean;
   gemini_model: string;
+  groq_configured?: boolean;
+  groq_model?: string;
   optional: boolean;
 }
 
@@ -20,6 +22,7 @@ export interface AnalysisStartPayload {
   max_duration_seconds: number;
   additional_instructions?: string | null;
   doctrinal_orientation?: string | null;
+  output_kind?: 'shorts' | 'highlights';
 }
 
 export interface AnalysisCandidateSegment {

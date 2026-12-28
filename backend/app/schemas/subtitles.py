@@ -19,10 +19,20 @@ class SubtitleTemplateInfo(BaseModel):
     default_uppercase: bool
     default_margin_bottom: int
     default_granularity: SubtitleGranularity
+    default_bold: bool = False
+    default_italic: bool = False
 
 
 class SubtitleTemplateListResponse(BaseModel):
     items: list[SubtitleTemplateInfo]
+
+
+class SubtitleFontInfo(BaseModel):
+    family: str
+
+
+class SubtitleFontListResponse(BaseModel):
+    items: list[SubtitleFontInfo]
 
 
 class SubtitleCuePreview(BaseModel):
@@ -31,6 +41,7 @@ class SubtitleCuePreview(BaseModel):
     text: str
     highlight: bool = False
     words: list[dict[str, float | str]] = Field(default_factory=list)
+    segment_index: int = 0
 
 
 class SubtitlePreviewResponse(BaseModel):

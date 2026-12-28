@@ -16,6 +16,8 @@ export interface SubtitleTemplateInfo {
   default_uppercase: boolean;
   default_margin_bottom: number;
   default_granularity: SubtitleGranularity;
+  default_bold?: boolean;
+  default_italic?: boolean;
 }
 
 export interface SubtitleCuePreview {
@@ -24,6 +26,7 @@ export interface SubtitleCuePreview {
   text: string;
   highlight: boolean;
   words: { text: string; start: number; end: number }[];
+  segment_index?: number;
 }
 
 export interface SubtitlePreview {
